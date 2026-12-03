@@ -641,6 +641,30 @@ func makeParentFilter(mctx manipulate.Context) (bson.D, error) {
 	return bson.D{{Key: "parentid", Value: parent.Identifier()}}, nil
 }
 
+// fieldValue returns the value at the dotted path f in doc, so an order on a
+// nested field like "principal.user.name" compares against the right value.
+func fieldValue(doc bson.M, f string) any {
+	var v any = doc
+	for key := range strings.SplitSeq(f, ".") {
+		switch d := v.(type) {
+		case bson.M:
+			v = d[key]
+		case bson.D:
+			v = nil
+			for _, e := range d {
+				if e.Key == key {
+					v = e.Value
+					break
+				}
+			}
+		default:
+			return nil
+		}
+	}
+
+	return v
+}
+
 func makePipeline(
 	attrSpec elemental.AttributeSpecifiable,
 	retriever func(id bson.ObjectID) (bson.M, error),
@@ -723,12 +747,13 @@ func makePipeline(
 				if f == "_id" {
 					match = append(match, bson.D{{Key: "_id", Value: bson.D{{Key: "$gt", Value: id}}}})
 				} else {
+					prev := fieldValue(doc, f)
 					match = append(match,
 						bson.D{{
 							Key: "$or",
 							Value: []bson.D{
-								{{Key: f, Value: bson.D{{Key: op, Value: doc[f]}}}},
-								{{Key: f, Value: doc[f]}, {Key: "_id", Value: bson.D{{Key: "$gt", Value: id}}}},
+								{{Key: f, Value: bson.D{{Key: op, Value: prev}}}},
+								{{Key: f, Value: prev}, {Key: "_id", Value: bson.D{{Key: "$gt", Value: id}}}},
 							},
 						}},
 					)

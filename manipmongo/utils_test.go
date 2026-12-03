@@ -91,6 +91,90 @@ func TestMakePipeline(t *testing.T) {
 	}
 }
 
+func TestFieldValue(t *testing.T) {
+
+	doc := mongobson.M{
+		"name": "demo",
+		"principal": mongobson.D{
+			{Key: "type", Value: "User"},
+			{Key: "user", Value: mongobson.M{"name": "alice@acme.com", "team": mongobson.D{{Key: "name", Value: "red"}}}},
+		},
+	}
+
+	tests := []struct {
+		name string
+		path string
+		want any
+	}{
+		{name: "top level", path: "name", want: "demo"},
+		{name: "nested through D and M", path: "principal.user.name", want: "alice@acme.com"},
+		{name: "nested D", path: "principal.type", want: "User"},
+		{name: "four levels", path: "principal.user.team.name", want: "red"},
+		{name: "missing key", path: "principal.user.email", want: nil},
+		{name: "missing parent", path: "owner.name", want: nil},
+		{name: "path through a value", path: "name.first", want: nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := fieldValue(doc, tt.path); !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("fieldValue(%q) = %#v, want %#v", tt.path, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMakePipelineAfterNestedOrder(t *testing.T) {
+
+	afterID := mongobson.NewObjectID()
+
+	tests := []struct {
+		name   string
+		order  string
+		wantOp string
+	}{
+		{name: "ascending", order: "principal.user.name", wantOp: "$gt"},
+		{name: "descending", order: "-principal.user.name", wantOp: "$lt"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+
+			pipe, err := makePipeline(
+				nil,
+				func(mongobson.ObjectID) (mongobson.M, error) {
+					return mongobson.M{"principal": mongobson.D{{Key: "user", Value: mongobson.D{{Key: "name", Value: "alice@acme.com"}}}}}, nil
+				},
+				nil, nil, nil, nil, nil,
+				[]string{tt.order},
+				afterID.Hex(),
+				0,
+				nil,
+			)
+			if err != nil {
+				t.Fatalf("makePipeline returned unexpected error: %v", err)
+			}
+
+			// The cursor stage follows the sort: after the row of afterID means a greater (or
+			// lower) user name, or the same one with a greater ID.
+			want := mongobson.D{{Key: "$match", Value: mongobson.D{{Key: "$and", Value: []mongobson.D{{{
+				Key: "$or",
+				Value: []mongobson.D{
+					{{Key: "principal.user.name", Value: mongobson.D{{Key: tt.wantOp, Value: "alice@acme.com"}}}},
+					{{Key: "principal.user.name", Value: "alice@acme.com"}, {Key: "_id", Value: mongobson.D{{Key: "$gt", Value: afterID}}}},
+				},
+			}}}}}}}
+
+			for _, stage := range pipe {
+				if reflect.DeepEqual(stage, want) {
+					return
+				}
+			}
+			t.Fatalf("no cursor stage comparing against the nested value in %#v", pipe)
+		})
+	}
+}
+
 func TestMakePipelineInvalidAfter(t *testing.T) {
 	_, err := makePipeline(nil, func(mongobson.ObjectID) (mongobson.M, error) { return nil, nil }, nil, nil, nil, nil, nil, nil, "bad-after", 0, nil)
 	if err == nil {
